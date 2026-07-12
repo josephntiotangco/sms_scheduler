@@ -1,7 +1,11 @@
 package com.example.scheduledmessage
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
 import android.text.format.DateFormat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.scheduledmessage.data.AppDatabase
@@ -14,6 +18,7 @@ import com.example.scheduledmessage.system.MessageRepository
 import com.example.scheduledmessage.system.ScheduleCalculator
 import com.example.scheduledmessage.system.SimRepository
 import com.example.scheduledmessage.system.SmsGateway
+import com.example.scheduledmessage.system.canScheduleExactSends
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,6 +56,14 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedSim = MutableStateFlow<SimOption?>(null)
     val selectedSim: StateFlow<SimOption?> = _selectedSim
 
+    //JT-2026/07/12 - track exact alarm access
+    private val _exactAlarmAllowed = MutableStateFlow(false)
+    val exactAlarmAllowed: StateFlow<Boolean> = _exactAlarmAllowed
+
+    //JT-2026/07/12 - track runtime permission access
+    private val _missingRuntimePermissions = MutableStateFlow<List<String>>(emptyList())
+    val missingRuntimePermissions: StateFlow<List<String>> = _missingRuntimePermissions
+
     val messageBody = MutableStateFlow("")
     val contactQuery = MutableStateFlow("")
     val manualName = MutableStateFlow("")
@@ -63,11 +76,15 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
     val notice = MutableStateFlow("Please make sure the selected SIM has enough prepaid load.")
 
     init {
+        refreshPermissionState()
         refreshSims()
         searchContacts("")
     }
 
+    //JT-2026/07/12 - refresh sims with permission check
     fun refreshSims() {
+        if (!requireRuntimePermission(Manifest.permission.READ_PHONE_STATE, "Phone State")) return
+
         val options = simRepository.activeSims()
         _sims.value = options
         if (_selectedSim.value == null || options.none { it.subscriptionId == _selectedSim.value?.subscriptionId }) {
@@ -79,8 +96,20 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         _selectedSim.value = sim
     }
 
+    //JT-2026/07/12 - search contacts with permission check
     fun searchContacts(query: String) {
         contactQuery.value = query
+        //JT-2026/07/12 - hide contacts until search
+        if (query.isBlank()) {
+            _contacts.value = emptyList()
+            return
+        }
+
+        if (!requireRuntimePermission(Manifest.permission.READ_CONTACTS, "Contacts")) {
+            _contacts.value = emptyList()
+            return
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             _contacts.value = contactsRepository.searchContacts(query)
         }
@@ -162,7 +191,20 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    //JT-2026/07/12 - clear message logs
+    fun clearLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearMessageLogs()
+            notice.value = "Message logs cleared."
+        }
+    }
+
+    //JT-2026/07/12 - require permissions before sending
     fun sendNow() {
+        // if (!requireRuntimePermission(Manifest.permission.SEND_SMS, "SMS")) return
+        //JT-2026/07/12 - require all runtime permissions
+        if (!requireRuntimePermissions()) return
+
         val sim = _selectedSim.value
         if (sim == null) {
             notice.value = "No SIM option is available."
@@ -182,7 +224,13 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    //JT-2026/07/12 - require exact alarms before scheduling
     fun scheduleMessage() {
+        // if (!requireRuntimePermission(Manifest.permission.SEND_SMS, "SMS")) return
+        //JT-2026/07/12 - require all runtime permissions
+        if (!requireRuntimePermissions()) return
+        if (!requireExactAlarmPermission()) return
+
         val sim = _selectedSim.value
         if (sim == null) {
             notice.value = "No SIM option is available."
@@ -229,10 +277,20 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    //JT-2026/07/12 - require exact alarms before retry
     fun retryScheduled(messageId: Long) {
+        //JT-2026/07/12 - require all runtime permissions
+        if (!requireRuntimePermissions()) return
+        if (!requireExactAlarmPermission()) return
+
         viewModelScope.launch(Dispatchers.IO) {
-            repository.retryScheduledMessage(messageId)
-            notice.value = "Retry queued."
+            runCatching {
+                repository.retryScheduledMessage(messageId)
+            }.onSuccess {
+                notice.value = "Retry queued."
+            }.onFailure {
+                notice.value = it.message ?: "Unable to retry scheduled message."
+            }
         }
     }
 
@@ -302,8 +360,100 @@ class MessengerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun String.normalizedPhone(): String = filter { it.isDigit() || it == '+' }
 
+    //JT-2026/07/12 - refresh exact alarm permission
+    fun refreshExactAlarmPermission() {
+        val allowed = canScheduleExactSends(getApplication())
+        _exactAlarmAllowed.value = allowed
+        if (!allowed) {
+            notice.value = "Exact alarm access is required before scheduling messages. Open Settings and allow Alarms & reminders."
+        }
+    }
+
+    //JT-2026/07/12 - require exact alarm permission
+    private fun requireExactAlarmPermission(): Boolean {
+        val allowed = canScheduleExactSends(getApplication())
+        _exactAlarmAllowed.value = allowed
+        if (!allowed) {
+            notice.value = "Cannot schedule yet. Allow exact alarm access in Settings first."
+        }
+        return allowed
+    }
+
+    //JT-2026/07/12 - refresh all permission state
+    fun refreshPermissionState() {
+        refreshRuntimePermissions()
+        refreshExactAlarmPermission()
+        val missing = buildList {
+            addAll(_missingRuntimePermissions.value)
+            if (!_exactAlarmAllowed.value) add("Exact Alarms")
+        }
+        if (missing.isNotEmpty()) {
+            notice.value = "Required permissions missing: ${missing.joinToString(", ")}. Open Settings and allow them first."
+        } else {
+            notice.value = "Permissions are ready. Please make sure the selected SIM has enough prepaid load."
+        }
+    }
+
+    //JT-2026/07/12 - expose required runtime permissions
+    fun requiredRuntimePermissions(): Array<String> {
+        return runtimePermissionRequirements().map { it.permission }.toTypedArray()
+    }
+
+    //JT-2026/07/12 - refresh runtime permissions
+    private fun refreshRuntimePermissions() {
+        val missing = runtimePermissionRequirements()
+            .filterNot { hasRuntimePermission(it.permission) }
+            .map { it.label }
+        _missingRuntimePermissions.value = missing
+        if (missing.isNotEmpty()) {
+            notice.value = "Required permissions missing: ${missing.joinToString(", ")}. Open Settings and allow them first."
+        }
+    }
+
+    //JT-2026/07/12 - require runtime permission
+    private fun requireRuntimePermission(permission: String, label: String): Boolean {
+        refreshRuntimePermissions()
+        if (hasRuntimePermission(permission)) return true
+
+        notice.value = "$label permission is required before using this feature. Open Settings and allow permissions first."
+        return false
+    }
+
+    //JT-2026/07/12 - require all runtime permissions
+    private fun requireRuntimePermissions(): Boolean {
+        refreshRuntimePermissions()
+        val missing = _missingRuntimePermissions.value
+        if (missing.isEmpty()) return true
+
+        notice.value = "Required permissions missing: ${missing.joinToString(", ")}. Open Settings and allow them first."
+        return false
+    }
+
+    //JT-2026/07/12 - check runtime permission
+    private fun hasRuntimePermission(permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(getApplication(), permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    //JT-2026/07/12 - list runtime permission requirements
+    private fun runtimePermissionRequirements(): List<PermissionRequirement> {
+        return buildList {
+            add(PermissionRequirement(Manifest.permission.READ_CONTACTS, "Contacts"))
+            add(PermissionRequirement(Manifest.permission.SEND_SMS, "SMS"))
+            add(PermissionRequirement(Manifest.permission.READ_PHONE_STATE, "Phone State"))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(PermissionRequirement(Manifest.permission.POST_NOTIFICATIONS, "Notifications"))
+            }
+        }
+    }
+
     companion object {
         private const val DATE_PATTERN = "yyyy-MM-dd HH:mm"
         private const val TIME_PATTERN = "HH:mm"
     }
 }
+
+//JT-2026/07/12 - add permission requirement model
+private data class PermissionRequirement(
+    val permission: String,
+    val label: String
+)

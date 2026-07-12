@@ -1,8 +1,10 @@
 package com.example.scheduledmessage
 
-import android.Manifest
-import android.os.Build
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,7 +78,7 @@ private enum class AppTab(val label: String) {
     Home("Home"),
     Compose("New"),
     Scheduled("Queue"),
-    Groups("Groups"),
+    // Groups("Groups"),
     Settings("Settings")
 }
 
@@ -135,7 +138,7 @@ fun MessengerApp(viewModel: MessengerViewModel = viewModel()) {
                 AppTab.Home -> HomeScreen(viewModel, onCompose = { selectedTab = AppTab.Compose })
                 AppTab.Compose -> ComposeScreen(viewModel)
                 AppTab.Scheduled -> ScheduledScreen(viewModel)
-                AppTab.Groups -> GroupsScreen(viewModel)
+                // AppTab.Groups -> GroupsScreen(viewModel)
                 AppTab.Settings -> SettingsScreen(viewModel)
             }
         }
@@ -147,7 +150,7 @@ private fun AppTab.iconResId(): Int {
         AppTab.Home -> R.drawable.ic_nav_home
         AppTab.Compose -> R.drawable.ic_nav_compose
         AppTab.Scheduled -> R.drawable.ic_nav_queue
-        AppTab.Groups -> R.drawable.ic_nav_groups
+        // AppTab.Groups -> R.drawable.ic_nav_groups
         AppTab.Settings -> R.drawable.ic_nav_settings
     }
 }
@@ -183,7 +186,23 @@ private fun HomeScreen(viewModel: MessengerViewModel, onCompose: () -> Unit) {
             Text("Failed: ${scheduled.count { it.message.status == MessageStatus.Failed }}")
             Text("Recent logs: ${logs.size}")
         }
-        item { SectionTitle("Recent App Message History") }
+        item {
+            // SectionTitle("Recent App Message History")
+            //JT-2026/07/12 - add clear logs action
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Recent App Message History",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (logs.isNotEmpty()) {
+                    OutlinedButton(onClick = viewModel::clearLogs) {
+                        Text("Clear Logs")
+                    }
+                }
+            }
+        }
         if (logs.isEmpty()) {
             item { Text("No app-created message logs yet.") }
         } else {
@@ -198,6 +217,7 @@ private fun HomeScreen(viewModel: MessengerViewModel, onCompose: () -> Unit) {
 @Composable
 private fun ComposeScreen(viewModel: MessengerViewModel) {
     val contacts by viewModel.contacts.collectAsState()
+    val groups by viewModel.groups.collectAsState()
     val selectedRecipients by viewModel.selectedRecipients.collectAsState()
     val sims by viewModel.sims.collectAsState()
     val selectedSim by viewModel.selectedSim.collectAsState()
@@ -205,6 +225,7 @@ private fun ComposeScreen(viewModel: MessengerViewModel) {
     val query by viewModel.contactQuery.collectAsState()
     val manualName by viewModel.manualName.collectAsState()
     val manualNumber by viewModel.manualNumber.collectAsState()
+    val groupName by viewModel.groupName.collectAsState()
     val scheduledText by viewModel.scheduledDateTime.collectAsState()
     val scheduleType by viewModel.scheduleType.collectAsState()
     val scheduleTime by viewModel.scheduleTime.collectAsState()
@@ -248,6 +269,14 @@ private fun ComposeScreen(viewModel: MessengerViewModel) {
             SelectedRecipients(
                 recipients = selectedRecipients,
                 onRemove = viewModel::removeRecipient
+            )
+        }
+        item {
+            ComposeGroupsSection(
+                groups = groups,
+                groupName = groupName,
+                selectedCount = selectedRecipients.size,
+                viewModel = viewModel
             )
         }
         item { Divider() }
@@ -420,12 +449,38 @@ private fun GroupsScreen(viewModel: MessengerViewModel) {
     }
 }
 
+//JT-2026/07/12 - add exact alarm settings prompt
 @Composable
 private fun SettingsScreen(viewModel: MessengerViewModel) {
     val sims by viewModel.sims.collectAsState()
+    val exactAlarmAllowed by viewModel.exactAlarmAllowed.collectAsState()
+    val missingRuntimePermissions by viewModel.missingRuntimePermissions.collectAsState()
+    val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
-        onResult = { viewModel.refreshSims() }
+        // onResult = { viewModel.refreshPermissionState() }
+        //JT-2026/07/12 - refresh app data after permissions
+        onResult = {
+            viewModel.refreshPermissionState()
+            viewModel.refreshSims()
+            viewModel.searchContacts("")
+        }
+    )
+    //JT-2026/07/12 - refresh exact alarm setting result
+    val exactAlarmSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        // onResult = { viewModel.refreshExactAlarmPermission() }
+        //JT-2026/07/12 - refresh all permission state
+        onResult = { viewModel.refreshPermissionState() }
+    )
+    //JT-2026/07/12 - refresh app settings result
+    val appSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = {
+            viewModel.refreshPermissionState()
+            viewModel.refreshSims()
+            viewModel.searchContacts("")
+        }
     )
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -433,20 +488,48 @@ private fun SettingsScreen(viewModel: MessengerViewModel) {
         item {
             Text("SMS, Contacts, Phone State, and Notifications are requested only for app features that need them.")
             Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (missingRuntimePermissions.isEmpty()) {
+                    "App permissions are enabled."
+                } else {
+                    "Missing app permissions: ${missingRuntimePermissions.joinToString(", ")}"
+                }
+            )
+            Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    val permissions = buildList {
-                        add(Manifest.permission.READ_CONTACTS)
-                        add(Manifest.permission.SEND_SMS)
-                        add(Manifest.permission.READ_PHONE_STATE)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }.toTypedArray()
-                    permissionLauncher.launch(permissions)
+                    permissionLauncher.launch(viewModel.requiredRuntimePermissions())
                 }
             ) {
                 Text("Request Permissions")
+            }
+            if (missingRuntimePermissions.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        appSettingsLauncher.launch(appSettingsIntent(context))
+                    }
+                ) {
+                    Text("Open App Settings")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (exactAlarmAllowed) {
+                    "Exact alarm access is enabled for scheduled messages."
+                } else {
+                    "Exact alarm access is required before scheduling messages."
+                }
+            )
+            if (!exactAlarmAllowed) {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        exactAlarmSettingsLauncher.launch(exactAlarmSettingsIntent(context))
+                    }
+                ) {
+                    Text("Open Alarm Settings")
+                }
             }
         }
         item { SectionTitle("SIM Options") }
@@ -597,4 +680,67 @@ fun MessengerPreview() {
     ScheduledmessageTheme {
         NoticeCard("Please make sure the selected SIM has enough prepaid load.")
     }
+}
+
+//JT-2026/07/12 - add groups to compose screen
+@Composable
+private fun ComposeGroupsSection(
+    groups: List<com.example.scheduledmessage.data.ContactGroupEntity>,
+    groupName: String,
+    selectedCount: Int,
+    viewModel: MessengerViewModel
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle("Groups")
+        OutlinedTextField(
+            value = groupName,
+            onValueChange = { viewModel.groupName.value = it },
+            label = { Text("Save selected as group") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("$selectedCount selected recipient(s)", modifier = Modifier.weight(1f))
+            Button(onClick = viewModel::createGroupFromSelection) {
+                Text("Save Group")
+            }
+        }
+        if (groups.isEmpty()) {
+            Text("No saved groups yet.")
+        } else {
+            groups.forEach { group ->
+                Card {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(group.groupName, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { viewModel.addGroupRecipients(group.id) }) {
+                                Text("Use")
+                            }
+                            OutlinedButton(onClick = { viewModel.deleteGroup(group.id) }) {
+                                Text("Delete")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+//JT-2026/07/12 - create exact alarm settings intent
+private fun exactAlarmSettingsIntent(context: Context): Intent {
+    return Intent(
+        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+        Uri.parse("package:${context.packageName}")
+    )
+}
+
+//JT-2026/07/12 - create app settings intent
+private fun appSettingsIntent(context: Context): Intent {
+    return Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    )
 }

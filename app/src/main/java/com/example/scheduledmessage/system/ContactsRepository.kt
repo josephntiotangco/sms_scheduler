@@ -15,7 +15,9 @@ class ContactsRepository(private val context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    //JT-2026/07/12 - hide contacts for blank search
     fun searchContacts(query: String): List<DeviceContact> {
+        if (query.isBlank()) return emptyList()
         if (!hasPermission()) return emptyList()
 
         val projection = arrayOf(
@@ -43,8 +45,11 @@ class ContactsRepository(private val context: Context) {
                     name = cursor.getString(nameIndex).orEmpty(),
                     phoneNumber = cursor.getString(numberIndex).orEmpty()
                 )
-                val matches = needle.isBlank() ||
-                    contact.name.lowercase().contains(needle) ||
+                // val matches = needle.isBlank() ||
+                //     contact.name.lowercase().contains(needle) ||
+                //     contact.phoneNumber.contains(needle)
+                //JT-2026/07/12 - match only typed searches
+                val matches = contact.name.lowercase().contains(needle) ||
                     contact.phoneNumber.contains(needle)
                 if (matches && contact.phoneNumber.isNotBlank()) {
                     contacts += contact

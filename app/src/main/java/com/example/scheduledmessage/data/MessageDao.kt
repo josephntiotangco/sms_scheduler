@@ -49,8 +49,11 @@ interface MessageDao {
     suspend fun getScheduledMessage(messageId: Long): ScheduledMessageWithRecipients?
 
     @Transaction
-    @Query("SELECT * FROM scheduled_messages WHERE status = :status AND nextRunAt > :now")
-    suspend fun getPendingScheduledMessages(status: MessageStatus, now: Long): List<ScheduledMessageWithRecipients>
+    // @Query("SELECT * FROM scheduled_messages WHERE status = :status AND nextRunAt > :now")
+    // suspend fun getPendingScheduledMessages(status: MessageStatus, now: Long): List<ScheduledMessageWithRecipients>
+    //JT-2026/07/12 - restore overdue pending messages
+    @Query("SELECT * FROM scheduled_messages WHERE status = :status")
+    suspend fun getPendingScheduledMessages(status: MessageStatus): List<ScheduledMessageWithRecipients>
 
     @Update
     suspend fun updateScheduledMessage(message: ScheduledMessageEntity)
@@ -66,4 +69,8 @@ interface MessageDao {
 
     @Query("SELECT * FROM message_logs ORDER BY createdAt DESC LIMIT :limit")
     fun observeRecentLogs(limit: Int = 30): Flow<List<MessageLogEntity>>
+
+    //JT-2026/07/12 - clear message logs
+    @Query("DELETE FROM message_logs")
+    suspend fun clearMessageLogs()
 }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class BootCompletedReceiver : BroadcastReceiver() {
+    //JT-2026/07/12 - restore overdue schedules on boot
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
 
@@ -17,7 +18,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val dao = AppDatabase.getInstance(context).messageDao()
-                dao.getPendingScheduledMessages(MessageStatus.Pending, System.currentTimeMillis()).forEach { item ->
+                // dao.getPendingScheduledMessages(MessageStatus.Pending, System.currentTimeMillis()).forEach { item ->
+                //JT-2026/07/12 - restore all pending messages
+                dao.getPendingScheduledMessages(MessageStatus.Pending).forEach { item ->
                     enqueueSendWork(context, item.message.id, item.message.nextRunAt)
                 }
             } finally {
